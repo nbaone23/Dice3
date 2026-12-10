@@ -1,0 +1,10 @@
+{
+  "name": "三線骰局 Dice Trio",
+  "short_name": "三線骰局",
+  "description": "快節奏三線骰子博弈網頁遊戲",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F8FAFC",
+  "theme_color": "#F8FAFC"
+}
