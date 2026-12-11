@@ -209,7 +209,7 @@ export const OnlineRoomModal: React.FC<OnlineRoomModalProps> = ({
                           : 'text-slate-500'
                       }`}
                     >
-                      ⏱️ 限時
+                      ⏱️ 限時 (每步60秒)
                     </button>
                     <button
                       type="button"

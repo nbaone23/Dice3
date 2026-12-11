@@ -6,6 +6,7 @@ import {
   commitR3Reroll,
   confirmPlayerTurn,
   createNewGame,
+  getRoundPlacedEntries,
   moveOrSwapBoardDie,
   placeHandDie,
   returnBoardDieToHand,
@@ -223,5 +224,69 @@ describe('gameMachine - 超時防呆、鎖定操作與破和加時賽流程測�
     state = applyTimeoutAutoFill(state, 'P1', rng);
     state = computeAIMove(state, rng);
     expect(state.phase).toBe('FINAL_REVEAL');
+  });
+
+  it('回合開牌落骰追蹤測試：getRoundPlacedEntries 準確區分 R1(2粒)、R2(2粒) 與 R3(5粒) 新落骰且互不混淆', () => {
+    const rng = makeDeterministicRng(888);
+    let state = createNewGame({ mode: 'AI_STRATEGY', rng });
+
+    // R1
+    state = applyTimeoutAutoFill(state, 'P1', rng);
+    state = computeAIMove(state, rng);
+    expect(state.phase).toBe('R1_REVEAL');
+    const r1Opp = getRoundPlacedEntries(state.lanes, 'P2', 1);
+    expect(r1Opp).toHaveLength(2);
+    const r1Ids = new Set(r1Opp.map((e) => e.die.id));
+
+    state = advanceFromReveal(state, rng);
+
+    // R2
+    state = applyTimeoutAutoFill(state, 'P1', rng);
+    state = computeAIMove(state, rng);
+    expect(state.phase).toBe('R2_REVEAL');
+    const r2Opp = getRoundPlacedEntries(state.lanes, 'P2', 2);
+    expect(r2Opp).toHaveLength(2);
+    for (const e of r2Opp) {
+      expect(r1Ids.has(e.die.id)).toBe(false);
+    }
+
+    state = advanceFromReveal(state, rng);
+
+    // R3
+    state = applyTimeoutAutoFill(state, 'P1', rng);
+    state = computeAIMove(state, rng);
+    expect(state.phase).toBe('FINAL_REVEAL');
+    const r3Opp = getRoundPlacedEntries(state.lanes, 'P2', 3);
+    expect(r3Opp).toHaveLength(5);
+    // Ordered left -> center -> right
+    for (let i = 1; i < r3Opp.length; i++) {
+      expect(r3Opp[i].laneIndex).toBeGreaterThanOrEqual(r3Opp[i - 1].laneIndex);
+    }
+  });
+
+  it('限時節奏測試：每個決定（R1、R2、R3重擲、R3放骰、加時賽）均擁有完整 60 秒', () => {
+    const rng = makeDeterministicRng(60);
+    let state = createNewGame({ mode: 'AI_EASY', rng });
+    expect(state.timerSecondsLeft).toBe(60);
+
+    // R1 -> R2
+    state = applyTimeoutAutoFill(state, 'P1', rng);
+    state = computeAIMove(state, rng);
+    state = advanceFromReveal(state, rng);
+    expect(state.phase).toBe('R2_PLACE');
+    expect(state.timerSecondsLeft).toBe(60);
+
+    // R2 -> R3
+    state = applyTimeoutAutoFill(state, 'P1', rng);
+    state = computeAIMove(state, rng);
+    state = advanceFromReveal(state, rng);
+    expect(state.phase).toBe('R3_TURN');
+    expect(state.timerSecondsLeft).toBe(60);
+
+    // 模擬玩家思考重擲用咗 25 秒（剩 35 秒），完成重擲決定後，放骰決定應重設為完整 60 秒
+    state = { ...state, timerSecondsLeft: 35 };
+    state = commitR3Reroll(state, 'P1', true, rng);
+    expect(state.timerSecondsLeft).toBe(60);
+    expect(state.timerTotalSeconds).toBe(60);
   });
 });

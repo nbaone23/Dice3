@@ -14,13 +14,13 @@ import {
 } from './types';
 
 export const PHASE_DURATION_SECONDS: Record<TurnPhase, number> = {
-  R1_PLACE: 30,
+  R1_PLACE: 60,
   R1_REVEAL: 0,
-  R2_PLACE: 30,
+  R2_PLACE: 60,
   R2_REVEAL: 0,
   R3_TURN: 60,
   FINAL_REVEAL: 0,
-  SUDDEN_DEATH_PLACE: 20,
+  SUDDEN_DEATH_PLACE: 60,
   SUDDEN_DEATH_REVEAL: 0,
   GAME_OVER: 0,
 };
@@ -119,6 +119,51 @@ export function getLaneDiceForPlayer(
   const includeSd = sdDie && !(hideUnlocked && !sdDie.locked) ? [sdDie] : [];
 
   return [...lane.publicDice, ...privateDice, ...includeSd];
+}
+
+export interface RevealedPlacementEntry {
+  die: DieItem;
+  laneIndex: LaneIndex;
+  laneTitle: string;
+  slotIndex: 0 | 1 | 2 | 'SD';
+}
+
+/**
+ * Returns all dice placed by `player` in the specified round (`1 | 2 | 3 | 'SD'`),
+ * ordered strictly Left Lane -> Center Lane -> Right Lane.
+ */
+export function getRoundPlacedEntries(
+  lanes: [LaneState, LaneState, LaneState],
+  player: PlayerId,
+  roundTag: 1 | 2 | 3 | 'SD'
+): RevealedPlacementEntry[] {
+  const entries: RevealedPlacementEntry[] = [];
+  for (const lane of lanes) {
+    if (roundTag === 'SD') {
+      const sd = lane.suddenDeathSlot[player];
+      if (sd && sd.roundPlaced === 'SD') {
+        entries.push({
+          die: sd,
+          laneIndex: lane.index,
+          laneTitle: lane.title,
+          slotIndex: 'SD',
+        });
+      }
+    } else {
+      ([0, 1, 2] as const).forEach((sIdx) => {
+        const d = lane.slots[player][sIdx];
+        if (d && d.roundPlaced === roundTag) {
+          entries.push({
+            die: d,
+            laneIndex: lane.index,
+            laneTitle: lane.title,
+            slotIndex: sIdx,
+          });
+        }
+      });
+    }
+  }
+  return entries;
 }
 
 export interface CreateGameOptions {
@@ -521,13 +566,23 @@ export function commitR3Reroll(
   );
 
   const isHumanTurn =
-    state.mode === 'PASS_AND_PLAY' ||
-    state.mode === 'ONLINE' ||
-    player === 'P1';
-  const shouldEmitModal = isHumanTurn && records.length > 0;
+    state.mode === 'PASS_AND_PLAY'
+      ? player === state.activePassPlayer
+      : state.mode === 'ONLINE' || player === 'P1';
+  const shouldEmitModal =
+    (state.mode === 'PASS_AND_PLAY' ||
+      state.mode === 'ONLINE' ||
+      player === 'P1') &&
+    records.length > 0;
 
   return {
     ...state,
+    timerSecondsLeft: isHumanTurn
+      ? PHASE_DURATION_SECONDS.R3_TURN
+      : state.timerSecondsLeft,
+    timerTotalSeconds: isHumanTurn
+      ? PHASE_DURATION_SECONDS.R3_TURN
+      : state.timerTotalSeconds,
     lastAnimatedDieIds: shouldEmitModal ? idsToReroll : state.lastAnimatedDieIds,
     lastRerollRecords: shouldEmitModal ? records : state.lastRerollRecords,
     rerollSeq: shouldEmitModal ? state.rerollSeq + 1 : state.rerollSeq,
@@ -545,15 +600,24 @@ export function commitR3Reroll(
 
 function lockAllDiceAndEnterReveal(state: GameState): GameState {
   const lanes = cloneLanes(state.lanes);
+  const roundTag = getCurrentRoundTag(state.phase);
   for (const lane of lanes) {
     for (const pid of ['P1', 'P2'] as PlayerId[]) {
       lane.slots[pid] = lane.slots[pid].map((d) =>
-        d ? { ...d, locked: true } : null
+        d
+          ? {
+              ...d,
+              locked: true,
+              roundPlaced: d.roundPlaced ?? (d.locked ? undefined : roundTag),
+            }
+          : null
       ) as [DieItem | null, DieItem | null, DieItem | null];
       if (lane.suddenDeathSlot[pid]) {
+        const sd = lane.suddenDeathSlot[pid]!;
         lane.suddenDeathSlot[pid] = {
-          ...lane.suddenDeathSlot[pid]!,
+          ...sd,
           locked: true,
+          roundPlaced: sd.roundPlaced ?? (sd.locked ? undefined : 'SD'),
         };
       }
     }

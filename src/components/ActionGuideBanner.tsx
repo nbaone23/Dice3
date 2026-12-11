@@ -1,6 +1,11 @@
 import React from 'react';
+import {
+  getCurrentRoundTag,
+  getRoundPlacedEntries,
+} from '../engine/gameMachine';
 import { TERRAIN_META } from '../engine/terrains';
-import { LaneState, PlayerId, TurnPhase } from '../engine/types';
+import { LaneIndex, LaneState, PlayerId, TurnPhase } from '../engine/types';
+import { DieView } from './DieView';
 
 interface ActionGuideBannerProps {
   phase: TurnPhase;
@@ -16,7 +21,15 @@ interface ActionGuideBannerProps {
   p2Name?: string;
   opponentName: string;
   lanes: [LaneState, LaneState, LaneState];
+  revealedOpponentDieIds?: string[];
+  mysteryTerrainFlipped?: boolean;
 }
+
+const SHORT_LANE_LABELS: Record<LaneIndex, string> = {
+  0: '左路',
+  1: '中路',
+  2: '右路',
+};
 
 export const ActionGuideBanner: React.FC<ActionGuideBannerProps> = ({
   phase,
@@ -32,7 +45,10 @@ export const ActionGuideBanner: React.FC<ActionGuideBannerProps> = ({
   p2Name,
   opponentName,
   lanes,
+  revealedOpponentDieIds,
+  mysteryTerrainFlipped = true,
 }) => {
+  const opponent: PlayerId = viewer === 'P1' ? 'P2' : 'P1';
   const mysteryLane = lanes.find((l) => l.isMystery);
 
   // 1. Game Over state
@@ -52,48 +68,126 @@ export const ActionGuideBanner: React.FC<ActionGuideBannerProps> = ({
         <div>
           <div className="text-base sm:text-xl font-black">{winnerText}</div>
           <div className="text-xs sm:text-sm text-slate-300 font-medium mt-0.5">
-            可檢視下方三個戰場嘅最終牌型明細，或按底部「🎲 再戰一局」立即重開
+            標有「新」字即為對手尾輪放出嘅骰仔；按底部「🎲 再戰一局」可立即重開
           </div>
         </div>
       </div>
     );
   }
 
-  // 2. Reveal phases
-  if (phase === 'R1_REVEAL') {
-    const meta = mysteryLane ? TERRAIN_META[mysteryLane.terrain] : null;
-    return (
-      <div className="w-full rounded-2xl px-4 py-3 bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md">
-        <div className="text-base sm:text-xl font-black">
-          ✨ 第 1 回合開牌！{mysteryLane?.title}揭曉為【{meta?.icon}{' '}
-          {meta?.name}】
-        </div>
-        <div className="text-xs sm:text-sm text-purple-100 font-semibold mt-0.5">
-          地形規則：{meta?.fullDescription}
-        </div>
+  // 2. Reveal phases (with live opponent placement chips from viewer's perspective!)
+  if (
+    phase === 'R1_REVEAL' ||
+    phase === 'R2_REVEAL' ||
+    phase === 'FINAL_REVEAL' ||
+    phase === 'SUDDEN_DEATH_REVEAL'
+  ) {
+    const roundTag = getCurrentRoundTag(phase);
+    const allOppNew = getRoundPlacedEntries(lanes, opponent, roundTag);
+    const shownOppNew =
+      revealedOpponentDieIds !== undefined
+        ? allOppNew.filter((e) => revealedOpponentDieIds.includes(e.die.id))
+        : allOppNew;
+    const stillPlacing = shownOppNew.length < allOppNew.length;
+
+    // Group shown opponent dice by lane (Left -> Center -> Right)
+    const groupedByLane = ([0, 1, 2] as LaneIndex[])
+      .map((lIdx) => ({
+        laneIndex: lIdx,
+        label: SHORT_LANE_LABELS[lIdx],
+        dice: shownOppNew.filter((e) => e.laneIndex === lIdx).map((e) => e.die),
+      }))
+      .filter((g) => g.dice.length > 0);
+
+    const oppMovesChipStrip = (
+      <div className="flex items-center flex-wrap gap-1.5 bg-white/95 text-slate-900 px-3 py-1.5 rounded-xl shadow-sm shrink-0">
+        <span className="text-xs font-black text-slate-600 mr-0.5">
+          {opponentName} 本回落骰：
+        </span>
+        {groupedByLane.length === 0 ? (
+          <span className="text-xs font-bold text-slate-400">準備落骰...</span>
+        ) : (
+          groupedByLane.map((group) => (
+            <span
+              key={group.laneIndex}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 animate-badge-pop"
+            >
+              <span className="text-[11px] sm:text-xs font-black text-slate-700">
+                {group.label}
+              </span>
+              {group.dice.map((d) => (
+                <DieView
+                  key={d.id}
+                  value={d.value}
+                  theme={opponent}
+                  size="xxs"
+                />
+              ))}
+            </span>
+          ))
+        )}
       </div>
     );
-  }
 
-  if (phase === 'R2_REVEAL') {
-    return (
-      <div className="w-full rounded-2xl px-4 py-3 bg-indigo-600 text-white shadow-md">
-        <div className="text-base sm:text-xl font-black">
-          🔓 第 2 回合暗骰已公開並上鎖！準備進入第 3 回合決戰
+    if (phase === 'R1_REVEAL') {
+      const meta = mysteryLane ? TERRAIN_META[mysteryLane.terrain] : null;
+      return (
+        <div className="w-full rounded-2xl px-4 py-3 bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-[220px] flex-1">
+            {stillPlacing || !mysteryTerrainFlipped ? (
+              <>
+                <div className="text-base sm:text-xl font-black">
+                  👀 {opponentName} 正在放骰上場...（{shownOppNew.length}/
+                  {allOppNew.length}）
+                </div>
+                <div className="text-xs sm:text-sm text-purple-100 font-semibold mt-0.5">
+                  留意下方戰場標有「新」字嘅落骰位置，隨後翻開神秘地形！
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-base sm:text-xl font-black">
+                  ✨ {mysteryLane?.title}翻開為【{meta?.icon} {meta?.name}】
+                </div>
+                <div className="text-xs sm:text-sm text-purple-100 font-semibold mt-0.5">
+                  地形條件：{meta?.shortRule}
+                </div>
+              </>
+            )}
+          </div>
+          {oppMovesChipStrip}
         </div>
-        <div className="text-xs sm:text-sm text-indigo-100 font-semibold mt-0.5">
-          下一回合你將擁有 1 次重擲機會，並放滿剩餘 5 個空位
-        </div>
-      </div>
-    );
-  }
+      );
+    }
 
-  if (phase === 'FINAL_REVEAL' || phase === 'SUDDEN_DEATH_REVEAL') {
-    return (
-      <div className="w-full rounded-2xl px-4 py-3 bg-amber-500 text-slate-950 shadow-md">
-        <div className="text-base sm:text-xl font-black">
-          ⚔️ 雙方開牌！正在由左至右結算三條戰線勝負...
+    if (phase === 'R2_REVEAL') {
+      return (
+        <div className="w-full rounded-2xl px-4 py-3 bg-indigo-600 text-white shadow-md flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-[220px] flex-1">
+            <div className="text-base sm:text-xl font-black">
+              {stillPlacing
+                ? `👀 ${opponentName} 正在放骰上場...（${shownOppNew.length}/${allOppNew.length}）`
+                : `🔓 ${opponentName} 已放出本回 2 粒骰並上鎖！`}
+            </div>
+            <div className="text-xs sm:text-sm text-indigo-100 font-semibold mt-0.5">
+              標有「新」字為本回新骰；下一回合可先重擲 0–3 粒手牌再決戰
+            </div>
+          </div>
+          {oppMovesChipStrip}
         </div>
+      );
+    }
+
+    return (
+      <div className="w-full rounded-2xl px-4 py-3 bg-amber-500 text-slate-950 shadow-md flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-[220px] flex-1">
+          <div className="text-base sm:text-xl font-black">
+            {stillPlacing
+              ? `👀 ${opponentName} 正在放骰開牌...（${shownOppNew.length}/${allOppNew.length}）`
+              : '⚔️ 雙方落骰完畢！正在由左至右結算三條戰線勝負...'}
+          </div>
+        </div>
+        {oppMovesChipStrip}
       </div>
     );
   }

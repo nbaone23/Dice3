@@ -18,9 +18,11 @@ import {
   confirmPlayerTurn,
   createNewGame,
   dismissPassCurtain,
+  getCurrentRoundTag,
   getLaneDiceForPlayer,
   getPlacedCountThisRound,
   getRequiredPlacements,
+  getRoundPlacedEntries,
   isPlacementPhase,
   moveOrSwapBoardDie,
   placeHandDie,
@@ -88,11 +90,19 @@ export const App: React.FC = () => {
   );
   const [shownRerollSeq, setShownRerollSeq] = useState<number>(0);
 
-  const [revealedLanes, setRevealedLanes] = useState<[boolean, boolean, boolean]>([
-    false,
-    false,
-    false,
-  ]);
+  const [revealChoreo, setRevealChoreo] = useState<{
+    key: string;
+    revealedOpponentIds: string[];
+    activePlacingDieId: string | null;
+    mysteryTerrainFlipped: boolean;
+    revealedLanes: [boolean, boolean, boolean];
+  }>({
+    key: '',
+    revealedOpponentIds: [],
+    activePlacingDieId: null,
+    mysteryTerrainFlipped: true,
+    revealedLanes: [false, false, false],
+  });
 
   const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
   const [hoverTarget, setHoverTarget] = useState<{
@@ -578,28 +588,121 @@ export const App: React.FC = () => {
     updateHostGameState,
   ]);
 
-  // Reveal choreography (both Host & Guest play local sounds/badges; in ONLINE mode ONLY Host triggers advanceFromReveal!)
+  const isRevealPhase =
+    gameState.phase === 'R1_REVEAL' ||
+    gameState.phase === 'R2_REVEAL' ||
+    gameState.phase === 'FINAL_REVEAL' ||
+    gameState.phase === 'SUDDEN_DEATH_REVEAL';
+
+  const currentRevealKey = `${gameState.lanes[0].publicDice[0].id}:${gameState.phase}:${viewer}`;
+  const isChoreoSynced = revealChoreo.key === currentRevealKey;
+
+  const effectiveRevealedOpponentIds: string[] | undefined = isRevealPhase
+    ? isChoreoSynced
+      ? revealChoreo.revealedOpponentIds
+      : []
+    : undefined;
+
+  const effectiveActivePlacingDieId: string | null =
+    isRevealPhase && isChoreoSynced ? revealChoreo.activePlacingDieId : null;
+
+  const effectiveMysteryFlipped: boolean =
+    gameState.phase === 'R1_REVEAL'
+      ? isChoreoSynced
+        ? revealChoreo.mysteryTerrainFlipped
+        : false
+      : true;
+
+  const effectiveRevealedLanes: [boolean, boolean, boolean] =
+    gameState.phase === 'GAME_OVER'
+      ? [true, true, true]
+      : gameState.phase === 'FINAL_REVEAL' ||
+        gameState.phase === 'SUDDEN_DEATH_REVEAL'
+      ? isChoreoSynced
+        ? revealChoreo.revealedLanes
+        : [false, false, false]
+      : [false, false, false];
+
+  // Reveal choreography from each player's own perspective (both Host & Guest animate opponent's newly played dice landing one by one!)
   useEffect(() => {
     if (inLobby) return;
-    const timers: number[] = [];
-    const isAuthoritativeAdvancer =
-      gameState.mode !== 'ONLINE' || onlineRole === 'HOST';
+    if (!isRevealPhase) return;
 
-    if (gameState.phase === 'R1_REVEAL') {
-      soundEngine.playRevealFlip();
+    const timers: number[] = [];
+    const phaseAtStart = gameStateRef.current.phase;
+    const lanesAtStart = gameStateRef.current.lanes;
+    const isAuthoritativeAdvancer =
+      gameStateRef.current.mode !== 'ONLINE' || onlineRole === 'HOST';
+
+    setRevealChoreo({
+      key: currentRevealKey,
+      revealedOpponentIds: [],
+      activePlacingDieId: null,
+      mysteryTerrainFlipped: phaseAtStart !== 'R1_REVEAL',
+      revealedLanes: [false, false, false],
+    });
+
+    const roundTag = getCurrentRoundTag(phaseAtStart);
+    const oppEntries = getRoundPlacedEntries(lanesAtStart, opponent, roundTag);
+
+    const firstDropMs = phaseAtStart === 'FINAL_REVEAL' ? 220 : 260;
+    const dropStepMs = phaseAtStart === 'FINAL_REVEAL' ? 340 : 460;
+
+    oppEntries.forEach((entry, idx) => {
+      const dropAt = firstDropMs + idx * dropStepMs;
+      timers.push(
+        window.setTimeout(() => {
+          soundEngine.playPlace();
+          setRevealChoreo((prev) =>
+            prev.key !== currentRevealKey
+              ? prev
+              : {
+                  ...prev,
+                  revealedOpponentIds: [...prev.revealedOpponentIds, entry.die.id],
+                  activePlacingDieId: entry.die.id,
+                }
+          );
+        }, dropAt)
+      );
+    });
+
+    const lastDropMs =
+      oppEntries.length > 0
+        ? firstDropMs + (oppEntries.length - 1) * dropStepMs
+        : 200;
+
+    // Clear active landing highlight once the last die finishes its drop-in bounce
+    timers.push(
+      window.setTimeout(() => {
+        setRevealChoreo((prev) =>
+          prev.key !== currentRevealKey
+            ? prev
+            : { ...prev, activePlacingDieId: null }
+        );
+      }, lastDropMs + 480)
+    );
+
+    if (phaseAtStart === 'R1_REVEAL') {
+      const flipAt = lastDropMs + 520;
       timers.push(
         window.setTimeout(() => {
           soundEngine.playTerrainReveal();
-        }, 320)
+          setRevealChoreo((prev) =>
+            prev.key !== currentRevealKey
+              ? prev
+              : { ...prev, mysteryTerrainFlipped: true }
+          );
+        }, flipAt)
       );
-      if (
-        isAuthoritativeAdvancer &&
-        !gameState.untimedMode &&
-        !gameState.timerPaused
-      ) {
+
+      if (isAuthoritativeAdvancer) {
         timers.push(
           window.setTimeout(() => {
-            if (gameStateRef.current.mode === 'ONLINE') {
+            const cur = gameStateRef.current;
+            if (cur.phase !== 'R1_REVEAL' || cur.untimedMode || cur.timerPaused) {
+              return;
+            }
+            if (cur.mode === 'ONLINE') {
               updateHostGameState(
                 (prev) =>
                   prev.phase === 'R1_REVEAL' ? advanceFromReveal(prev) : prev,
@@ -610,19 +713,18 @@ export const App: React.FC = () => {
                 prev.phase === 'R1_REVEAL' ? advanceFromReveal(prev) : prev
               );
             }
-          }, 3200)
+          }, flipAt + 5200)
         );
       }
-    } else if (gameState.phase === 'R2_REVEAL') {
-      soundEngine.playRevealFlip();
-      if (
-        isAuthoritativeAdvancer &&
-        !gameState.untimedMode &&
-        !gameState.timerPaused
-      ) {
+    } else if (phaseAtStart === 'R2_REVEAL') {
+      if (isAuthoritativeAdvancer) {
         timers.push(
           window.setTimeout(() => {
-            if (gameStateRef.current.mode === 'ONLINE') {
+            const cur = gameStateRef.current;
+            if (cur.phase !== 'R2_REVEAL' || cur.untimedMode || cur.timerPaused) {
+              return;
+            }
+            if (cur.mode === 'ONLINE') {
               updateHostGameState(
                 (prev) =>
                   prev.phase === 'R2_REVEAL' ? advanceFromReveal(prev) : prev,
@@ -633,25 +735,27 @@ export const App: React.FC = () => {
                 prev.phase === 'R2_REVEAL' ? advanceFromReveal(prev) : prev
               );
             }
-          }, 2000)
+          }, lastDropMs + 4800)
         );
       }
     } else if (
-      gameState.phase === 'FINAL_REVEAL' ||
-      gameState.phase === 'SUDDEN_DEATH_REVEAL'
+      phaseAtStart === 'FINAL_REVEAL' ||
+      phaseAtStart === 'SUDDEN_DEATH_REVEAL'
     ) {
-      setRevealedLanes([false, false, false]);
+      const outcomeStartMs = lastDropMs + 540;
+      const laneStepMs = 540;
 
       ([0, 1, 2] as LaneIndex[]).forEach((lIdx, step) => {
         timers.push(
           window.setTimeout(() => {
-            setRevealedLanes((prev) => {
-              const copy = [...prev] as [boolean, boolean, boolean];
+            setRevealChoreo((prev) => {
+              if (prev.key !== currentRevealKey) return prev;
+              const copy = [...prev.revealedLanes] as [boolean, boolean, boolean];
               copy[lIdx] = true;
-              return copy;
+              return { ...prev, revealedLanes: copy };
             });
 
-            const lane = gameState.lanes[lIdx];
+            const lane = lanesAtStart[lIdx];
             const p1Eval = evaluateBestHandForLane(
               getLaneDiceForPlayer(lane, 'P1'),
               lane.terrain
@@ -670,7 +774,7 @@ export const App: React.FC = () => {
             } else {
               soundEngine.playRevealFlip();
             }
-          }, 380 + step * 560)
+          }, outcomeStartMs + step * laneStepMs)
         );
       });
 
@@ -704,19 +808,22 @@ export const App: React.FC = () => {
             } else {
               setGameState(runAdvance);
             }
-          }, 2400)
+          }, outcomeStartMs + 2 * laneStepMs + 1600)
         );
       }
-    } else if (gameState.phase === 'GAME_OVER') {
-      setRevealedLanes([true, true, true]);
-    } else {
-      setRevealedLanes([false, false, false]);
     }
 
     return () => {
       timers.forEach((id) => window.clearTimeout(id));
     };
-  }, [inLobby, gameState.phase, gameState.mode, onlineRole, updateHostGameState]);
+  }, [
+    inLobby,
+    isRevealPhase,
+    currentRevealKey,
+    opponent,
+    onlineRole,
+    updateHostGameState,
+  ]);
 
   // Unified Pointer Drag & Drop
   const detectDropTarget = useCallback((clientX: number, clientY: number) => {
@@ -1035,7 +1142,7 @@ export const App: React.FC = () => {
       if (onlineRole === 'HOST') {
         updateHostGameState(
           (prev) => commitR3Reroll(prev, 'P1', skip),
-          'NONE'
+          'META'
         );
       } else {
         // Guest requests authoritative R3 reroll from Host
@@ -1306,6 +1413,8 @@ export const App: React.FC = () => {
             p2Name={gameState.players.P2.name}
             opponentName={opponentState.name}
             lanes={gameState.lanes}
+            revealedOpponentDieIds={effectiveRevealedOpponentIds}
+            mysteryTerrainFlipped={effectiveMysteryFlipped}
           />
 
           {/* 3 Centered Large Battlefield Lanes */}
@@ -1324,7 +1433,10 @@ export const App: React.FC = () => {
                 dragOrigin={activeDrag?.origin ?? null}
                 hoverTarget={hoverTarget}
                 lastAnimatedDieIds={gameState.lastAnimatedDieIds}
-                showOutcomeBadge={revealedLanes[idx]}
+                showOutcomeBadge={effectiveRevealedLanes[idx]}
+                revealedOpponentDieIds={effectiveRevealedOpponentIds}
+                activePlacingDieId={effectiveActivePlacingDieId}
+                mysteryTerrainFlipped={effectiveMysteryFlipped}
                 onLaneClick={handleLaneClick}
                 onSlotClick={handleSlotClick}
                 onBoardDiePointerDown={handleBoardDiePointerDown}
@@ -1351,6 +1463,7 @@ export const App: React.FC = () => {
             p2Name={gameState.players.P2.name}
             wasSuddenDeath={gameState.wasSuddenDeath}
             lanes={gameState.lanes}
+            mysteryTerrainFlipped={effectiveMysteryFlipped}
             onSelectHandDie={handleSelectHandDie}
             onHandDiePointerDown={handleHandDiePointerDown}
             onToggleRerollDie={handleToggleRerollDie}

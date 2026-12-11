@@ -6,7 +6,7 @@ export type DieTheme = 'P1' | 'P2' | 'PUBLIC' | 'HIDDEN';
 export interface DieViewProps {
   value: DieValue;
   theme: DieTheme;
-  size?: 'xxs' | 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'xxs' | 'xs' | 'sm' | 'md' | 'public' | 'lg' | 'xl';
   locked?: boolean;
   selected?: boolean;
   invalidated?: boolean;
@@ -14,6 +14,8 @@ export interface DieViewProps {
   chosenInSuddenDeath?: boolean;
   wildTarget?: DieValue;
   rerollFrom?: DieValue;
+  newlyRevealed?: boolean;
+  placingIn?: boolean;
   rolling?: boolean;
   draggingOrigin?: boolean;
   interactive?: boolean;
@@ -33,6 +35,8 @@ export const DieView: React.FC<DieViewProps> = ({
   chosenInSuddenDeath = false,
   wildTarget,
   rerollFrom,
+  newlyRevealed = false,
+  placingIn = false,
   rolling = false,
   draggingOrigin = false,
   interactive = false,
@@ -42,8 +46,8 @@ export const DieView: React.FC<DieViewProps> = ({
 }) => {
   const sizeConfig = {
     xxs: {
-      box: 'w-5 h-5 rounded-md',
-      num: 'text-xs font-black leading-none',
+      box: 'w-[18px] h-[18px] rounded-[5px]',
+      num: 'text-[11px] font-black leading-none',
       showDots: false,
       dot: '',
     },
@@ -64,6 +68,12 @@ export const DieView: React.FC<DieViewProps> = ({
       num: 'text-base sm:text-[28px] font-black leading-none',
       showDots: true,
       dot: 'w-1 h-1 sm:w-1.5 sm:h-1.5',
+    },
+    public: {
+      box: 'w-10 h-10 sm:w-[68px] sm:h-[68px] md:w-[74px] md:h-[74px] rounded-xl sm:rounded-2xl',
+      num: 'text-xl sm:text-[36px] md:text-[40px] font-black leading-none',
+      showDots: true,
+      dot: 'w-1 h-1 sm:w-[7px] sm:h-[7px]',
     },
     lg: {
       box: 'w-12 h-12 sm:w-16 sm:h-16 rounded-2xl',
@@ -145,10 +155,12 @@ export const DieView: React.FC<DieViewProps> = ({
       onPointerDown={onPointerDown}
       title={title}
       className={`relative inline-flex flex-col items-center justify-center shrink-0 ${sizeConfig.box} ${surfaceClass} ${ringClass} ${droppedClass} ${originClass} ${cursorClass} ${
-        rolling ? 'animate-dice-roll' : ''
+        placingIn ? 'animate-opponent-place' : rolling ? 'animate-dice-roll' : ''
       } ${
         isWildActive
           ? 'ring-2 ring-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.55)]'
+          : newlyRevealed
+          ? 'ring-2 ring-amber-400 ring-offset-1 shadow-[0_4px_14px_rgba(245,158,11,0.42)]'
           : ''
       }`}
     >
@@ -191,6 +203,16 @@ export const DieView: React.FC<DieViewProps> = ({
           title={`剛由 ${rerollFrom} 點重擲為 ${value} 點`}
         >
           {rerollFrom}➔{value}
+        </span>
+      )}
+
+      {/* Newly placed opponent die indicator during round reveal */}
+      {newlyRevealed && (rerollFrom === undefined || locked) && (
+        <span
+          className="pointer-events-none absolute -top-2 -left-2 px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[9px] sm:text-[10px] leading-none shadow border border-white whitespace-nowrap z-10"
+          title="對手本回合新放出的骰仔"
+        >
+          新
         </span>
       )}
 

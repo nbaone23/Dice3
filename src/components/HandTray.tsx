@@ -30,6 +30,7 @@ interface HandTrayProps {
   p2Name?: string;
   wasSuddenDeath: boolean;
   lanes: [LaneState, LaneState, LaneState];
+  mysteryTerrainFlipped?: boolean;
   onSelectHandDie: (dieId: string) => void;
   onHandDiePointerDown: (e: React.PointerEvent, die: DieItem) => void;
   onToggleRerollDie: (dieId: string) => void;
@@ -57,6 +58,7 @@ export const HandTray: React.FC<HandTrayProps> = ({
   p2Name,
   wasSuddenDeath,
   lanes,
+  mysteryTerrainFlipped = true,
   onSelectHandDie,
   onHandDiePointerDown,
   onToggleRerollDie,
@@ -140,7 +142,7 @@ export const HandTray: React.FC<HandTrayProps> = ({
     phase === 'SUDDEN_DEATH_REVEAL'
   ) {
     const revealedMeta =
-      phase === 'R1_REVEAL' && mysteryLane
+      phase === 'R1_REVEAL' && mysteryTerrainFlipped && mysteryLane
         ? TERRAIN_META[mysteryLane.terrain]
         : null;
 
@@ -149,21 +151,27 @@ export const HandTray: React.FC<HandTrayProps> = ({
         <div className="w-full flex flex-wrap items-center justify-between gap-3 bg-white border-2 border-slate-200 rounded-3xl px-5 py-4 shadow-md">
           <div className="flex items-center gap-3">
             <span className="text-2xl sm:text-3xl">
-              {phase === 'R1_REVEAL' ? revealedMeta?.icon ?? '✨' : '🔓'}
+              {phase === 'R1_REVEAL'
+                ? revealedMeta?.icon ?? '👀'
+                : phase === 'R2_REVEAL'
+                ? '👀'
+                : '⚔️'}
             </span>
             <div>
               <div className="text-base sm:text-lg font-black text-slate-900">
-                {phase === 'R1_REVEAL' && revealedMeta
-                  ? `神秘地形揭曉：【${revealedMeta.name}】！`
+                {phase === 'R1_REVEAL'
+                  ? revealedMeta
+                    ? `神秘地形翻開：【${revealedMeta.name}】！`
+                    : `正在公開 ${opponentName} 本回合擺放嘅骰仔...`
                   : phase === 'R2_REVEAL'
-                  ? '第 2 回合暗骰已公開鎖定！準備進入第 3 回合決戰'
-                  : '正在逐線結算三路戰場勝負...'}
+                  ? `請檢視上方標有「新」字嘅 ${opponentName} 本回合落骰`
+                  : `正在公開 ${opponentName} 落骰並逐線結算勝負...`}
               </div>
-              {phase === 'R1_REVEAL' && revealedMeta && (
-                <div className="text-xs sm:text-sm font-bold text-purple-700 mt-0.5">
-                  {revealedMeta.fullDescription}
-                </div>
-              )}
+              <div className="text-xs sm:text-sm font-bold text-slate-500 mt-0.5">
+                {phase === 'R1_REVEAL' && revealedMeta
+                  ? revealedMeta.fullDescription
+                  : '睇清楚對手擺位後，可隨時按右方按鈕進入下一回合'}
+              </div>
             </div>
           </div>
 
@@ -171,7 +179,7 @@ export const HandTray: React.FC<HandTrayProps> = ({
             <button
               type="button"
               onClick={onAdvanceReveal}
-              className="px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm sm:text-base shadow-md transition-all cursor-pointer"
+              className="px-6 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm sm:text-base shadow-md transition-all cursor-pointer active:scale-95"
             >
               繼續下一回合 ➔
             </button>

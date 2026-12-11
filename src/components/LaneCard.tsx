@@ -1,5 +1,5 @@
 import React from 'react';
-import { getLaneDiceForPlayer } from '../engine/gameMachine';
+import { getCurrentRoundTag, getLaneDiceForPlayer } from '../engine/gameMachine';
 import { evaluateBestHandForLane, TERRAIN_META } from '../engine/terrains';
 import {
   DieItem,
@@ -33,6 +33,9 @@ interface LaneCardProps {
   hoverTarget: { lane: LaneIndex; slot?: 0 | 1 | 2 | 'SD' } | null;
   lastAnimatedDieIds: string[];
   showOutcomeBadge: boolean;
+  revealedOpponentDieIds?: string[];
+  activePlacingDieId?: string | null;
+  mysteryTerrainFlipped?: boolean;
   onLaneClick: (laneIndex: LaneIndex) => void;
   onSlotClick: (laneIndex: LaneIndex, slotIndex: 0 | 1 | 2 | 'SD') => void;
   onBoardDiePointerDown: (
@@ -61,22 +64,44 @@ export const LaneCard: React.FC<LaneCardProps> = ({
   hoverTarget,
   lastAnimatedDieIds,
   showOutcomeBadge,
+  revealedOpponentDieIds,
+  activePlacingDieId = null,
+  mysteryTerrainFlipped = true,
   onLaneClick,
   onSlotClick,
   onBoardDiePointerDown,
 }) => {
   const opponent: PlayerId = viewer === 'P1' ? 'P2' : 'P1';
-  const effectiveTerrain: TerrainId = lane.terrainRevealed
+
+  const isRevealPhase =
+    phase === 'R1_REVEAL' ||
+    phase === 'R2_REVEAL' ||
+    phase === 'FINAL_REVEAL' ||
+    phase === 'SUDDEN_DEATH_REVEAL';
+  const isRevealOrEnd = isRevealPhase || phase === 'GAME_OVER';
+  const currentRoundTag = getCurrentRoundTag(phase);
+
+  const isTerrainVisiblyRevealed =
+    lane.terrainRevealed && (phase !== 'R1_REVEAL' || mysteryTerrainFlipped);
+  const effectiveTerrain: TerrainId = isTerrainVisiblyRevealed
     ? lane.terrain
     : 'NORMAL';
   const terrainInfo = TERRAIN_META[effectiveTerrain];
 
-  const isRevealOrEnd =
-    phase === 'R1_REVEAL' ||
-    phase === 'R2_REVEAL' ||
-    phase === 'FINAL_REVEAL' ||
-    phase === 'SUDDEN_DEATH_REVEAL' ||
-    phase === 'GAME_OVER';
+  const isOpponentDieVisible = (d: DieItem | null): d is DieItem => {
+    if (!d) return false;
+    if (!isRevealOrEnd) {
+      return Boolean(d.locked);
+    }
+    if (
+      isRevealPhase &&
+      d.roundPlaced === currentRoundTag &&
+      revealedOpponentDieIds !== undefined
+    ) {
+      return revealedOpponentDieIds.includes(d.id);
+    }
+    return true;
+  };
 
   const viewerDice = getLaneDiceForPlayer(lane, viewer);
   const viewerEval: EvaluatedHand = evaluateBestHandForLane(
@@ -84,10 +109,13 @@ export const LaneCard: React.FC<LaneCardProps> = ({
     effectiveTerrain
   );
 
-  const oppVisibleDice = getLaneDiceForPlayer(lane, opponent, {
-    hideOpponentUnlocked: !isRevealOrEnd,
-    viewer,
-  });
+  const oppVisiblePrivateDice = lane.slots[opponent].filter(isOpponentDieVisible);
+  const oppSdRaw = lane.suddenDeathSlot[opponent];
+  const oppVisibleDice: DieItem[] = [
+    ...lane.publicDice,
+    ...oppVisiblePrivateDice,
+    ...(isOpponentDieVisible(oppSdRaw) ? [oppSdRaw] : []),
+  ];
   const oppEval: EvaluatedHand = evaluateBestHandForLane(
     oppVisibleDice,
     effectiveTerrain
@@ -198,13 +226,30 @@ export const LaneCard: React.FC<LaneCardProps> = ({
         <div className="flex items-center justify-center gap-1.5 sm:gap-2.5 py-1.5 px-1.5 rounded-2xl bg-slate-50 border border-slate-200/70">
           {([0, 1, 2] as const).map((sIdx) => {
             const rawDie = lane.slots[opponent][sIdx];
-            const visibleDie =
-              rawDie && (rawDie.locked || isRevealOrEnd) ? rawDie : null;
+            const visibleDie = isOpponentDieVisible(rawDie) ? rawDie : null;
+            const highlightTag =
+              phase === 'GAME_OVER'
+                ? wasSuddenDeath
+                  ? 'SD'
+                  : 3
+                : currentRoundTag;
+            const isNewlyPlacedThisRound =
+              Boolean(visibleDie) &&
+              isRevealOrEnd &&
+              visibleDie!.roundPlaced === highlightTag;
+            const isActivelyLanding =
+              Boolean(visibleDie) && activePlacingDieId === visibleDie!.id;
 
             return (
               <div
                 key={sIdx}
-                className="w-8 h-8 sm:w-14 sm:h-14 rounded-lg sm:rounded-2xl border-2 border-dashed border-slate-200 bg-white/80 flex items-center justify-center"
+                className={`w-8 h-8 sm:w-14 sm:h-14 rounded-lg sm:rounded-2xl border-2 flex items-center justify-center transition-colors ${
+                  isActivelyLanding
+                    ? 'border-amber-400 bg-amber-50 animate-slot-arrival'
+                    : isNewlyPlacedThisRound
+                    ? 'border-amber-300 bg-amber-50/50'
+                    : 'border-dashed border-slate-200 bg-white/80'
+                }`}
               >
                 {visibleDie && (
                   <DieView
@@ -212,6 +257,8 @@ export const LaneCard: React.FC<LaneCardProps> = ({
                     theme={opponent}
                     size="md"
                     locked={Boolean(visibleDie.locked)}
+                    newlyRevealed={isNewlyPlacedThisRound}
+                    placingIn={isActivelyLanding}
                     invalidated={oppEval.invalidDieIds.includes(visibleDie.id)}
                     wildTarget={oppEval.wildResolutions[visibleDie.id]}
                     droppedInSuddenDeath={oppEval.droppedDieIds.includes(
@@ -228,47 +275,56 @@ export const LaneCard: React.FC<LaneCardProps> = ({
             );
           })}
 
-          {showSuddenDeathSlots && (
-            <div
-              className="w-8 h-8 sm:w-14 sm:h-14 rounded-lg sm:rounded-2xl border-2 border-dashed border-amber-300 bg-amber-50/50 flex items-center justify-center"
-              title="對手加時破和骰槽"
-            >
-              {lane.suddenDeathSlot[opponent] &&
-                (lane.suddenDeathSlot[opponent]!.locked || isRevealOrEnd) && (
+          {showSuddenDeathSlots && (() => {
+            const sdRaw = lane.suddenDeathSlot[opponent];
+            const sdVisible = isOpponentDieVisible(sdRaw) ? sdRaw : null;
+            const isSdNew =
+              Boolean(sdVisible) &&
+              (phase === 'SUDDEN_DEATH_REVEAL' ||
+                (phase === 'GAME_OVER' && wasSuddenDeath)) &&
+              sdVisible!.roundPlaced === 'SD';
+            const isSdLanding =
+              Boolean(sdVisible) && activePlacingDieId === sdVisible!.id;
+
+            return (
+              <div
+                className={`w-8 h-8 sm:w-14 sm:h-14 rounded-lg sm:rounded-2xl border-2 flex items-center justify-center transition-colors ${
+                  isSdLanding
+                    ? 'border-amber-500 bg-amber-100 animate-slot-arrival'
+                    : 'border-dashed border-amber-300 bg-amber-50/50'
+                }`}
+                title="對手加時破和骰槽"
+              >
+                {sdVisible && (
                   <DieView
-                    value={lane.suddenDeathSlot[opponent]!.value}
+                    value={sdVisible.value}
                     theme={opponent}
                     size="md"
-                    locked={Boolean(lane.suddenDeathSlot[opponent]!.locked)}
-                    invalidated={oppEval.invalidDieIds.includes(
-                      lane.suddenDeathSlot[opponent]!.id
-                    )}
-                    wildTarget={
-                      oppEval.wildResolutions[
-                        lane.suddenDeathSlot[opponent]!.id
-                      ]
-                    }
+                    locked={Boolean(sdVisible.locked)}
+                    newlyRevealed={isSdNew}
+                    placingIn={isSdLanding}
+                    invalidated={oppEval.invalidDieIds.includes(sdVisible.id)}
+                    wildTarget={oppEval.wildResolutions[sdVisible.id]}
                     droppedInSuddenDeath={oppEval.droppedDieIds.includes(
-                      lane.suddenDeathSlot[opponent]!.id
+                      sdVisible.id
                     )}
                     chosenInSuddenDeath={
                       oppVisibleDice.length === 6 &&
-                      oppEval.chosenDieIds.includes(
-                        lane.suddenDeathSlot[opponent]!.id
-                      )
+                      oppEval.chosenDieIds.includes(sdVisible.id)
                     }
                   />
                 )}
-            </div>
-          )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
-      {/* Middle: Public Dice (2 face-up) + Enlarged Terrain Rule Banner */}
-      <div className="my-2.5 sm:my-3.5 py-2.5 px-2 sm:px-3 rounded-2xl bg-slate-50 border border-slate-200/90 flex flex-col items-center gap-2">
-        {!lane.terrainRevealed ? (
+      {/* Middle: Enlarged Public Dice + Special Terrain Rule Banner (only shown for Mystery or Special Terrains) */}
+      <div className="flex-1 my-2.5 sm:my-3.5 py-2.5 sm:py-3 px-1.5 sm:px-3 rounded-2xl bg-slate-50/90 border border-slate-200/80 flex flex-col items-center justify-center gap-2">
+        {!isTerrainVisiblyRevealed ? (
           <div
-            className="w-full py-1.5 px-2.5 rounded-xl bg-gradient-to-r from-amber-100 via-purple-100 to-amber-100 border-2 border-purple-300 text-center animate-mystery-glow"
+            className="w-full py-1.5 px-2 sm:px-2.5 rounded-xl bg-gradient-to-r from-amber-100 via-purple-100 to-amber-100 border-2 border-purple-300 text-center animate-mystery-glow"
             title="第 1 回合開牌後將揭曉此場地的特殊規則！"
           >
             <div className="text-xs sm:text-base font-black text-purple-900 flex items-center justify-center gap-1">
@@ -279,10 +335,10 @@ export const LaneCard: React.FC<LaneCardProps> = ({
               R1 開牌後翻開特殊規則
             </div>
           </div>
-        ) : (
+        ) : lane.terrain !== 'NORMAL' ? (
           <div
             key={lane.terrain}
-            className={`w-full py-1.5 px-2.5 rounded-xl border-2 text-center ${
+            className={`w-full py-1.5 px-2 sm:px-2.5 rounded-xl border-2 text-center ${
               lane.isMystery ? 'animate-flip-in' : ''
             } ${terrainInfo.badgeStyle}`}
             title={terrainInfo.fullDescription}
@@ -295,27 +351,32 @@ export const LaneCard: React.FC<LaneCardProps> = ({
               {terrainInfo.shortRule}
             </div>
           </div>
-        )}
+        ) : null}
 
-        <div className="flex items-center justify-center gap-2 sm:gap-3 pt-0.5">
-          <span className="hidden sm:inline text-xs sm:text-sm font-extrabold text-slate-500">
+        <div className="flex flex-col items-center justify-center gap-1 py-0.5">
+          <span className="text-[10px] sm:text-xs font-extrabold text-slate-400 tracking-wider leading-none">
             公共骰
           </span>
-          {lane.publicDice.map((pubDie) => (
-            <DieView
-              key={pubDie.id}
-              value={pubDie.value}
-              theme="PUBLIC"
-              size="md"
-              invalidated={viewerEval.invalidDieIds.includes(pubDie.id)}
-              wildTarget={viewerEval.wildResolutions[pubDie.id]}
-              droppedInSuddenDeath={viewerEval.droppedDieIds.includes(pubDie.id)}
-              chosenInSuddenDeath={
-                viewerDice.length === 6 &&
-                viewerEval.chosenDieIds.includes(pubDie.id)
-              }
-            />
-          ))}
+          <div className="flex items-center justify-center gap-1.5 sm:gap-3">
+            {lane.publicDice.map((pubDie) => (
+              <DieView
+                key={pubDie.id}
+                value={pubDie.value}
+                theme="PUBLIC"
+                size="public"
+                invalidated={viewerEval.invalidDieIds.includes(pubDie.id)}
+                wildTarget={viewerEval.wildResolutions[pubDie.id]}
+                droppedInSuddenDeath={viewerEval.droppedDieIds.includes(
+                  pubDie.id
+                )}
+                chosenInSuddenDeath={
+                  viewerDice.length === 6 &&
+                  viewerEval.chosenDieIds.includes(pubDie.id)
+                }
+                title="雙方共用的公共骰"
+              />
+            ))}
+          </div>
         </div>
       </div>
 
